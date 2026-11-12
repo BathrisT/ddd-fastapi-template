@@ -137,29 +137,40 @@ class Bindings:
 
     @staticmethod
     def _built_in_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-        """Кого фабрика создаёт или пропускает через себя.
+        """Фабрика создаёт объект или возвращает типизированный аргумент.
 
-        Два способа, и оба живые: `return SqlCommitter(session)` — создаёт,
-        `return client` при `client: TaskiqTaskQueue` — псевдоним, когда один
-        объект отдают под двумя портами.
+        Конструкторы настроек внутри фабрики не считаются реализациями порта:
+        проверяется только значение, которое фабрика возвращает.
         """
-        created = [
-            name
-            for inner in ast.walk(node)
-            if isinstance(inner, ast.Call)
-            for name in [getattr(inner.func, "id", "")]
-            if name
-        ]
+        assigned: dict[str, str] = {}
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.Assign | ast.AnnAssign) and isinstance(inner.value, ast.Call):
+                built = getattr(inner.value.func, "id", "")
+                targets = inner.targets if isinstance(inner, ast.Assign) else [inner.target]
+                for target in targets:
+                    if built and isinstance(target, ast.Name):
+                        assigned[target.id] = built
         arguments = {
             argument.arg: TypeNames.of(argument.annotation)
             for argument in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
         }
-        passed = [
-            name
-            for inner in ast.walk(node)
-            if isinstance(inner, ast.Return | ast.Yield) and isinstance(inner.value, ast.Name)
-            for name in arguments.get(inner.value.id, set())
-        ]
+        created: list[str] = []
+        passed: list[str] = []
+        for inner in ast.walk(node):
+            if not isinstance(inner, ast.Return | ast.Yield):
+                continue
+            value = inner.value
+            if isinstance(value, ast.Call):
+                # Только внешний вызов: во `return Wrapper(Inner(x))` реализация — Wrapper.
+                name = getattr(value.func, "id", "")
+                if name:
+                    created.append(name)
+            elif isinstance(value, ast.Name):
+                # Имя уходит наружу: либо собрано здесь же, либо это псевдоним
+                # аргумента — один объект отдают под двумя портами.
+                if value.id in assigned:
+                    created.append(assigned[value.id])
+                passed.extend(arguments.get(value.id, set()))
         return created + passed
 
     @staticmethod

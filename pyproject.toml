@@ -170,6 +170,7 @@ extend-select = [
     "PTH",    # pathlib вместо os.path — на Windows это ещё и корректность
     "RET",    # лишнее присваивание перед return, ветка после return
     "RSE",    # лишние скобки в `raise X()`
+    "TRY002", # явные raise Exception и BaseException запрещены
     "SIM",    # вложенный if вместо одного, if/else вместо тернарника
     "UP",     # современный синтаксис: `list` вместо `List`, `datetime.UTC`
 ]
@@ -197,7 +198,7 @@ extend-immutable-calls = [
 known-first-party = ["app"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "ANN", "A"]
+"tests/**" = ["S101", "ANN", "A", "TRY002", "E731"] # архитектурные ограничения не касаются тестов
 "migrations/**" = ["ANN", "E501"]
 "app/interface/api/schemas/**" = ["ANN"]
 "app/application/dto/**" = ["ANN"]
@@ -776,8 +777,11 @@ banned_folder_names = ["utils", "helpers", "common", "misc", "shared", "core", "
 # У infrastructure и interface ось другая — «к чему адаптируемся» и «по какому
 # протоколу входим», её заранее не перечислить, поэтому их тут нет.
 [tool.code_layout.layer_folders]
-"app/domain" = ["models", "events", "services", "catalog"]
-"app/application" = ["dto", "ports", "services", "use_cases"]
+"app/domain" = ["models", "events", "services", "catalog", "exceptions"]
+"app/application" = ["dto", "ports", "services", "use_cases", "exceptions"]
+
+[tool.python_locations]
+allowed_directories = ["app", "scripts", "tests", "migrations"]
 
 # ---------------------------------------------------------------------------
 # карта пайплайна — читает scripts/pipeline_map.py (`make pipeline`)

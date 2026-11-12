@@ -268,6 +268,56 @@ class TestFactoryForms:
         assert result.code == 1
         assert result.mentions("порт свой не называет")
 
+    def test_value_built_for_an_argument_is_not_an_implementation(self, repo: Repo) -> None:
+        """Настройки для аргумента конструктора не реализуют порт.
+
+        Исключение exempt здесь неуместно: проверять нужно возвращаемый объект.
+        """
+        prepare(repo)
+        repo.write(
+            "app/infrastructure/user_repo.py",
+            """
+            from app.application.ports.user_repo import UserRepo
+
+
+            class SqlOptions:
+                def __init__(self, dsn: str = "") -> None:
+                    self.dsn = dsn
+
+
+            class SqlUserRepo(UserRepo):
+                def __init__(self, options: object) -> None:
+                    self._options = options
+
+                async def save(self, user: object) -> object:
+                    return user
+
+                async def get_by_id(self, user_id: int) -> object | None:
+                    return None
+            """,
+        )
+        bind(
+            repo,
+            """
+            from dishka import Provider, provide
+
+            from app.application.ports.user_repo import UserRepo
+            from app.infrastructure.user_repo import SqlOptions, SqlUserRepo
+
+
+            class RepositoryProvider(Provider):
+                @provide
+                def users(self, session: object) -> UserRepo:
+                    options = SqlOptions(dsn="postgresql://")
+                    return SqlUserRepo(options)
+            """,
+        )
+
+        result = repo.run("check_port_inheritance")
+
+        assert result.code == 0, "конструктор аргумента реализацией не считается"
+        assert not result.mentions("SqlOptions")
+
     def test_alias_passing_an_argument_through_is_checked(self, repo: Repo) -> None:
         """Один объект под двумя портами: `return client` — тоже биндинг."""
         prepare(repo)

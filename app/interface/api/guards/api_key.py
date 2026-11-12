@@ -32,7 +32,7 @@ async def require_api_key(
 ) -> Caller:
     """Отказ уезжает доменным `AuthError`, а не `HTTPException`.
 
-    Код ответа знает один модуль — `exception_handlers.py`. Брось мы отсюда
+    Код ответа знает один модуль — `exception_responses.py`. Брось мы отсюда
     `HTTPException(401)`, знание о кодах расползлось бы по гейтам, и следующий
     выбрал бы 403 «потому что так понятнее».
     """

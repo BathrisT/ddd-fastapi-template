@@ -46,9 +46,12 @@ pipeline:
 	poetry run python scripts/pipeline_map.py
 
 layout-check:
+	poetry run python scripts/check_exceptions.py
 	poetry run python scripts/check_module_functions.py
+	poetry run python scripts/check_callable_definitions.py
 	poetry run python scripts/check_file_length.py
 	poetry run python scripts/check_layer_folders.py
+	poetry run python scripts/check_python_locations.py
 	poetry run python scripts/check_duplicated_constants.py
 	poetry run python scripts/check_class_shape.py
 	poetry run python scripts/check_use_cases.py
@@ -67,6 +70,7 @@ interface-check:
 	poetry run python scripts/check_fastapi_routes.py
 	poetry run python scripts/check_package_coverage.py
 	poetry run python scripts/check_composition.py
+	poetry run python scripts/check_service_construction.py
 	poetry run python scripts/check_port_inheritance.py
 	poetry run python scripts/check_entrypoint_registry.py
 	poetry run python scripts/check_db_access.py
@@ -244,9 +248,8 @@ precommit-steps: lint-check typecheck layers schema-check test-selected bandit
 
 precommit-steps-full: lint-check typecheck layers schema-check test bandit
 
-# Пакеты для ревью-гейта: по файлу на проход линзы (весь дифф с окружением,
-# у каждого прохода свой порядок разделов) плюс журналы линз. Собирается перед
-# каждым раундом ревью — дерево изменилось, значит пакеты устарели.
+# Общий пакет ревью и журналы пяти линз. После значимых правок собирается
+# заново перед полным раундом всех пяти подагентов.
 review-pack:
 	poetry run python .claude/hooks/build_pack.py .
 

@@ -9,29 +9,16 @@ Deterministic checks (style/types/layers/tests/security) already run via
 `make precommit` — this hook is not a replacement for that. For commits that
 touch enough of `app/**/*.py` (see TRIVIAL_LINE_THRESHOLD below — smaller or
 non-app diffs skip this entirely), it blocks `git commit` until the review
-quorum is met: LENS_COUNT lenses × COPIES_PER_LENS independent passes each,
-every pass leaving its own diff-hash-bound artifact
-(`.claude/.review-lens-<lens>-<copy>.md`). Any working-tree edit changes the
-hash and invalidates stale reviews.
-
-Passes of one lens do NOT split the diff between them — every pass reviews all
-of it, differing only in the order its pack presents the files. Splitting would
-demand an answer to "who is accountable for this slice", and it would also make
-the quorum below meaningless.
-
-Quorum, not unanimity: a lens counts as clean when QUORUM of its
-COPIES_PER_LENS passes say CLEAN. Passes of one lens share a mandate, so a
-finding surfacing in exactly one of three is more likely noise than defect —
-and with nine agents, demanding all-clean would produce MORE rounds, not fewer.
-A lone finding isn't discarded: the lens files it in its journal
-(`.review-lens-<lens>.notes.md`), and next round the other passes look there
-first. Artifacts themselves must all be present, though — a missing one means
-an agent never ran, and counting quorum over the survivors would accept a
-partial review as a whole one.
+is complete: five distinct lenses, one pass each, all CLEAN for the same hash.
+Every lens leaves `.scratchpad/YYYY-MM-DD/review/.review-lens-<lens>.md`.
+All five read one shared `.review-pack.md` and keep separate notes there.
+A meaningful edit invalidates all five reviews and requires a complete fresh
+round. Markdown edits and a pure valid coverage-baseline increase are exempt
+from the hash; code, other configuration, and baseline reductions are not.
 
 There's deliberately no orchestrator-authored summary artifact (no
 `.last-review.md`) — a single self-report is one file an agent could write
-without ever spawning a subagent. Instead every pass writes its own artifact,
+without ever spawning a subagent. Instead every lens writes its own artifact,
 hash-stamped from the hash `_review.py` computes, with its own verdict.
 
 Artifacts are written by `lens_verdict.py`, never with the Write tool. That
@@ -67,7 +54,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _review import COPIES_PER_LENS, LENS_COUNT, MAX_ROUNDS, QUORUM, Review  # noqa: E402
+from _review import LENS_COUNT, MAX_ROUNDS, REVIEW_PROTOCOL, Review  # noqa: E402
 
 # Counts only added+deleted lines in app/**/*.py — that's the only code whose
 # logic bugs this gate exists to catch. Docs, config, tests, tooling
@@ -109,7 +96,7 @@ SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 #
 # Запускаторы перечислены поимённо, а не «любое слово перед git»: последнее
 # ловило бы и `echo "git commit"` в тексте скрипта, а отказ на безобидной
-# команде стоит девяти линз. Список может устареть, но устаревает он в сторону
+# команде стоит пяти линз. Список может устареть, но устаревает он в сторону
 # уже известную и видимую в ревью.
 _LAUNCHER = r"(?:(?:poetry|pdm|uv|pipenv|hatch|rye|npx|pnpm|yarn|bun|sudo|env|nice|time)\s+(?:run\s+|exec\s+)?)*"
 # `git`, `git.exe`, `/usr/bin/git`, `"C:/Program Files/Git/bin/git.exe"` —
@@ -182,52 +169,23 @@ def parse_artifact(text: str) -> dict[str, str]:
     return record
 
 
-def lens_tally(claude_dir: Path, diff_hash: str, lens: int) -> tuple[int, int, list[str]]:
-    """`(проходов на месте, из них CLEAN, чего не хватает)` для одной линзы."""
-    present = 0
-    clean = 0
-    missing: list[str] = []
-    for copy in range(1, COPIES_PER_LENS + 1):
-        path = Review.artifact(claude_dir, lens, copy)
-        if not path.exists():
-            missing.append(f"{path.name} (нет файла)")
-            continue
-        record = parse_artifact(path.read_text(encoding="utf-8"))
-        if record.get("lens") != str(lens) or record.get("copy") != str(copy):
-            missing.append(f"{path.name} (не тот номер линзы или прохода внутри файла)")
-            continue
-        if record.get("reviewed_hash") != diff_hash:
-            missing.append(f"{path.name} (хэш от другого снимка дерева)")
-            continue
-        present += 1
-        if record.get("verdict") == "CLEAN":
-            clean += 1
-    return present, clean, missing
-
-
-def quorum_reached(claude_dir: Path, diff_hash: str) -> tuple[bool, list[str]]:
-    """Пропускать ли коммит, и если нет — чего не хватает.
-
-    Проходы обязаны быть НА МЕСТЕ все: отсутствующий артефакт значит, что агент
-    не отработал (умер, не запущен), и засчитывать кворум по двум уцелевшим —
-    значит принимать неполное ревью за полное.
-
-    А вот вердикт достаточно чистый у QUORUM из COPIES_PER_LENS. Проходы одной
-    линзы одинаковы по мандату, поэтому находка, всплывшая ровно в одном из
-    трёх, — скорее шум, чем дефект; требование единогласия при девяти агентах
-    давало бы больше раундов, а не меньше. Одиночная находка при этом не
-    исчезает: линза уносит её в свой журнал, и в следующем раунде остальные
-    проходы посмотрят туда прицельно.
-    """
+def reviews_complete(output_dir: Path, diff_hash: str) -> tuple[bool, list[str]]:
+    """Все пять разных линз должны оставить CLEAN текущего протокола и хэша."""
     problems: list[str] = []
     for lens in range(1, LENS_COUNT + 1):
-        present, clean, missing = lens_tally(claude_dir, diff_hash, lens)
-        problems.extend(missing)
-        if present == COPIES_PER_LENS and clean < QUORUM:
-            problems.append(
-                f"линза {lens}: CLEAN сказали {clean} прохода из {COPIES_PER_LENS}, "
-                f"нужно {QUORUM}"
-            )
+        path = Review.artifact(output_dir, lens)
+        if not path.exists():
+            problems.append(f"{path.name} (нет файла)")
+            continue
+        record = parse_artifact(path.read_text(encoding="utf-8"))
+        if record.get("review_protocol") != REVIEW_PROTOCOL or "copy" in record:
+            problems.append(f"{path.name} (устаревший формат ревью)")
+        elif record.get("lens") != str(lens):
+            problems.append(f"{path.name} (не тот номер линзы внутри файла)")
+        elif record.get("reviewed_hash") != diff_hash:
+            problems.append(f"{path.name} (хэш от другого снимка дерева)")
+        elif record.get("verdict") != "CLEAN":
+            problems.append(f"{path.name} (линза не сказала CLEAN)")
     return not problems, problems
 
 
@@ -298,11 +256,11 @@ def run_commit_gate(payload: dict, command: str) -> None:
 
     diff_hash = Review.hash(cwd, base)
 
-    passed, problems = quorum_reached(claude_dir, diff_hash)
+    output_dir = Review.output_dir(cwd)
+    passed, problems = reviews_complete(output_dir, diff_hash)
     if passed:
         allow()
 
-    agents = LENS_COUNT * COPIES_PER_LENS
     # Deny reason is deliberately pointer-only (hash/cwd/file list), never the
     # diff or prompt text itself — each reviewing subagent fetches its own
     # context (its pack, review_prompt.md, anything else it judges relevant)
@@ -310,31 +268,28 @@ def run_commit_gate(payload: dict, command: str) -> None:
     # here would mean the orchestrating agent re-emitting large content as its
     # own (much pricier) output, once per subagent spawned.
     reason = (
-        "Коммит заблокирован pre-commit review gate: кворум по этому diff'у не "
-        "собран.\n\n"
+        "Коммит заблокирован pre-commit review gate: нужны все пять свежих "
+        "CLEAN по этому diff'у.\n\n"
         "Не хватает:\n  " + "\n  ".join(problems) + "\n\n"
         "Что сделать:\n"
-        "1. Собери пакеты: `make review-pack`. Он кладёт в `.claude/` по файлу "
-        f"на проход — весь дифф с окружением, разным порядком разделов, — и "
-        "заводит журналы линз. Без него линзам нечего читать.\n"
-        f"2. Запусти параллельно {agents} сабагентов (Agent tool с "
-        'subagent_type: "review-lens" — не общий claude/general-purpose), '
-        "несколько tool-use в ОДНОМ сообщении с run_in_background: false у "
-        "каждого: в фоне ты получишь управление раньше, чем они закончат, и "
-        "сможешь отредактировать дерево у них под руками. "
-        f"Это {LENS_COUNT} линзы по {COPIES_PER_LENS} прохода: каждому дай "
+        "1. Собери общий пакет: `make review-pack`. Он кладёт весь дифф с "
+        f"окружением в `{Review.pack(output_dir)}` и заводит пять журналов.\n"
+        f"2. Запусти {LENS_COUNT} независимых агентов; при нехватке слотов "
+        "запускай их волнами, сохраняя снимок кода неизменным до конца круга. "
+        'В Claude Code используй Agent с subagent_type: "review-lens"; '
+        "в Codex — доступный инструмент делегирования. "
+        f"Это {LENS_COUNT} разных линз по одному проходу: каждому дай "
         f"путь к репозиторию `{cwd}`, ссылку на .claude/hooks/review_prompt.md, "
-        "номер линзы и номер прохода. Дифф, CLAUDE.md и прочее каждый читает "
+        "номер линзы. Дифф, CLAUDE.md и прочее каждый читает "
         "сам — не вставляй их в промпт текстом. Отдельной строкой скажи, что "
         "записать вердикт через .claude/hooks/lens_verdict.py — часть "
         "поручения: у сабагента в транскрипте нет ни одного хода пользователя, "
         "и разрешение на действие он может взять только из промпта, которым "
         "его запустили.\n"
-        f"3. Кворум: линза чистая, если CLEAN сказали {QUORUM} прохода из "
-        f"{COPIES_PER_LENS}. Артефакты при этом обязаны быть все "
-        f"{agents} — отсутствующий значит, что агент не отработал.\n"
-        "4. Есть находки — чини (это изменит дифф и хэш, пакеты надо собрать "
-        "заново). Находка ошибочна — объясни это пользователю и создай "
+        f"3. Для допуска нужны все {LENS_COUNT} свежих CLEAN одного хэша. "
+        "Пропущенная или грязная линза не засчитывается.\n"
+        "4. Есть находки — чини, собери общий пакет и заново запусти все пять "
+        "линз. Находка ошибочна — объясни это пользователю и создай "
         ".claude/.review-gate-disabled, обязательно и явно сказав, что коммит "
         f"уходит без гейта и почему. Живёт {KILL_SWITCH_TTL_SECONDS // 60} "
         "минут от создания, дальше отвалится сам.\n"
@@ -388,7 +343,7 @@ if __name__ == "__main__":
             f"{type(exc).__name__}: {exc}\n\n"
             "Что сделать:\n"
             "1. Разберись, в чём баг, и почини review_gate.py.\n"
-            "2. Собери пакеты (`make review-pack`) и прогони ревью "
+            "2. Собери общий пакет (`make review-pack`) и прогони все пять линз "
             "(.claude/hooks/review_prompt.md) на свой фикс "
             "— именно на правку самого гейта, даже если TRIVIAL_LINE_THRESHOLD его "
             "формально не потребует (правки этого файла — high-stakes).\n"

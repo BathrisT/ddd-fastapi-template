@@ -25,6 +25,7 @@ from app.application.ports.services.ai_service import AiService
 from app.application.services.caller_resolver import CallerResolver
 from app.config import Settings
 from app.infrastructure.crypto.token_cipher import TokenCipher
+from app.infrastructure.db.autonomous_engine import AutonomousEngine
 from app.infrastructure.db.autonomous_session import AutonomousSession
 from app.infrastructure.db.repositories.welcome_attempt_repo import SqlWelcomeAttemptRepo
 from app.infrastructure.redis.key_guard import RedisKeyGuard
@@ -66,7 +67,9 @@ class ProcessProvider(Provider):
         Процессная: внутри свой engine на NullPool, состояния арендатора не
         держит.
         """
-        return AutonomousSession(engine)
+        autonomous_engine = AutonomousEngine.for_(engine)
+        factory = async_sessionmaker(autonomous_engine, expire_on_commit=False)
+        return AutonomousSession(factory)
 
     @provide
     async def http(self) -> AsyncIterator[httpx.AsyncClient]:

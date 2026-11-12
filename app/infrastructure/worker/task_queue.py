@@ -9,6 +9,7 @@ from taskiq import AsyncBroker
 
 from app.application.ports.job_results import JobOutcome, JobResults
 from app.application.ports.task_queue import TaskQueue
+from app.infrastructure.exceptions import TaskNotRegisteredError
 
 
 class TaskiqTaskQueue(TaskQueue, JobResults):
@@ -18,7 +19,7 @@ class TaskiqTaskQueue(TaskQueue, JobResults):
     async def enqueue(self, task_name: str, **kwargs: object) -> str:
         task = self._broker.find_task(task_name)
         if task is None:
-            raise RuntimeError(f"Задача «{task_name}» не зарегистрирована в реестре")
+            raise TaskNotRegisteredError(f"Задача «{task_name}» не зарегистрирована в реестре")
         queued = await task.kiq(**kwargs)
         return queued.task_id
 

@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _review import Review  # noqa: E402
+from _review import LENS_COUNT, Review  # noqa: E402
 
 # Разбирает записанную строку на её поля. Сравнивать надо ИМЕННО поле адреса, а
 # не искать подстроку по всей строке: текст заметки сплошь и рядом ссылается на
@@ -37,11 +37,14 @@ _ENTRY_RE = re.compile(r"^- \[р\d+\]\s+(?P<ref>\S+)\s+—")
 
 class Note:
     @staticmethod
-    def append(claude_dir: Path, lens: int, round_no: int, ref: str, note: str) -> str:
-        path = Review.notes(claude_dir, lens)
+    def append(output_dir: Path, lens: int, round_no: int, ref: str, note: str) -> str:
+        if not 1 <= lens <= LENS_COUNT:
+            print(f"ОШИБКА: линза {lens} вне 1..{LENS_COUNT}.", file=sys.stderr)
+            raise SystemExit(2)
+        path = Review.notes(output_dir, lens)
         if not path.exists():
             print(
-                f"ОШИБКА: журнала {path.name} нет. Он заводится сборкой пакетов "
+                f"ОШИБКА: журнала {path} нет. Он заводится сборкой общего пакета "
                 "(`make review-pack`) — без неё раунд не начинают.",
                 file=sys.stderr,
             )
@@ -70,6 +73,6 @@ if __name__ == "__main__":
 
     print(
         Note.append(
-            Path(args.cwd) / ".claude", args.lens, args.round_no, args.ref, args.note
+            Review.output_dir(args.cwd), args.lens, args.round_no, args.ref, args.note
         )
     )

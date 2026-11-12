@@ -1,12 +1,12 @@
 """Записать вердикт прохода линзы.
 
-    python .claude/hooks/lens_verdict.py --lens 3 --copy 2 --findings 0
+    python .claude/hooks/lens_verdict.py --lens 5 --findings 0
 
 Скрипт, а не `Write` файла руками, по трём причинам — и только третья про
 права.
 
 Первая: формат держит один владелец. Гейт разбирает артефакт по полям и
-отдельно сверяет номер линзы и прохода ВНУТРИ файла с номерами в его имени —
+отдельно сверяет номер линзы ВНУТРИ файла с номером в его имени —
 эта проверка заведена именно потому, что пять полей, набираемых руками, путают.
 Скрипту номера приходят аргументами и попадают в оба места из одного источника.
 
@@ -35,70 +35,72 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _review import COPIES_PER_LENS, LENS_COUNT, Review  # noqa: E402
+from _review import LENS_COUNT, REVIEW_PROTOCOL, Review  # noqa: E402
 
 
 class Verdict:
     @staticmethod
-    def pack_hash(claude_dir: Path, copy: int) -> str:
-        """Хэш из шапки пакета этого прохода."""
-        path = Review.pack(claude_dir, copy)
+    def pack_hash(output_dir: Path) -> str:
+        """Хэш из шапки общего пакета."""
+        path = Review.pack(output_dir)
         if not path.exists():
             print(
-                f"ОШИБКА: пакета {path.name} нет. Пакеты собирает "
+                f"ОШИБКА: пакета {path} нет. Общий пакет собирает "
                 "`make review-pack` — без него раунд не начинают.",
                 file=sys.stderr,
             )
             raise SystemExit(2)
+        record = {}
         for line in path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("hash:"):
-                return line[len("hash:") :].strip()
-        print(f"ОШИБКА: в шапке {path.name} нет строки `hash:`.", file=sys.stderr)
-        raise SystemExit(2)
+            key, sep, value = line.partition(":")
+            if sep and key in ("hash", "review_protocol"):
+                record[key] = value.strip()
+            if not line:
+                break
+        if record.get("review_protocol") != REVIEW_PROTOCOL or not record.get("hash"):
+            print(f"ОШИБКА: в шапке {path} нет хэша текущего протокола.", file=sys.stderr)
+            raise SystemExit(2)
+        return record["hash"]
 
     @staticmethod
-    def write(cwd: str, lens: int, copy: int, findings: int) -> str:
+    def write(cwd: str, lens: int, findings: int) -> str:
         if not 1 <= lens <= LENS_COUNT:
             print(f"ОШИБКА: линза {lens} вне 1..{LENS_COUNT}.", file=sys.stderr)
-            raise SystemExit(2)
-        if not 1 <= copy <= COPIES_PER_LENS:
-            print(f"ОШИБКА: проход {copy} вне 1..{COPIES_PER_LENS}.", file=sys.stderr)
             raise SystemExit(2)
         if findings < 0:
             print("ОШИБКА: находок не может быть меньше нуля.", file=sys.stderr)
             raise SystemExit(2)
 
-        claude_dir = Path(cwd) / ".claude"
+        output_dir = Review.output_dir(cwd)
         current = Review.hash(cwd)
-        declared = Verdict.pack_hash(claude_dir, copy)
+        declared = Verdict.pack_hash(output_dir)
         if current != declared:
             print(
                 f"ОТКАЗ: дерево изменилось после сборки пакета "
                 f"(в пакете {declared}, сейчас {current}).\n\n"
                 "Твой вердикт относится к снимку, который уже не уйдёт в "
                 "коммит, — записывать его нельзя. Скажи об этом в ответе; "
-                "раунд начинают заново со сборки пакетов.",
+                "собери общий пакет заново и запусти все пять разных линз по одному проходу.",
                 file=sys.stderr,
             )
             raise SystemExit(2)
 
         verdict = "CLEAN" if findings == 0 else f"{findings} FINDINGS"
-        path = Review.artifact(claude_dir, lens, copy)
+        path = Review.artifact(output_dir, lens)
         path.write_text(
+            f"review_protocol: {REVIEW_PROTOCOL}\n"
             f"lens: {lens}\n"
-            f"copy: {copy}\n"
             f"reviewed_hash: {current}\n"
             f"timestamp: {datetime.now(tz=timezone.utc).isoformat(timespec='seconds')}\n"
             f"verdict: {verdict}\n",
             encoding="utf-8",
         )
-        return f"{path.name}: {verdict} (хэш {current})"
+        return f"{path}: {verdict} (хэш {current})"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Записать вердикт прохода линзы")
     parser.add_argument("--lens", type=int, required=True)
-    parser.add_argument("--copy", type=int, required=True, help="номер прохода")
     parser.add_argument(
         "--findings",
         type=int,
@@ -108,4 +110,4 @@ if __name__ == "__main__":
     parser.add_argument("--cwd", default=".")
     args = parser.parse_args()
 
-    print(Verdict.write(args.cwd, args.lens, args.copy, args.findings))
+    print(Verdict.write(args.cwd, args.lens, args.findings))

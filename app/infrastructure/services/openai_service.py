@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 
 from app.application.ports.services.ai_service import AiService
 from app.config import LLM
+from app.infrastructure.exceptions import EmptyModelResponseError
 
 _WELCOME_PROMPT = (
     "Поприветствуй нового пользователя по имени {name} одним дружелюбным "
@@ -47,8 +48,7 @@ class OpenAiService(AiService):
         )
         text = response.choices[0].message.content
         if not text:
-            # `RuntimeError`, а не доменный отказ: это сбой адаптера, а не
-            # ответ по существу. Доменный получил бы 400 — «ты неправ»
-            # клиенту, который не был неправ.
-            raise RuntimeError(f"Модель {self._model} вернула пустой ответ")
+            # Техническая ошибка наследует общую базу отдельно от DomainError:
+            # сбой модели остаётся HTTP 500, а не отказом по бизнес-правилу.
+            raise EmptyModelResponseError(f"Модель {self._model} вернула пустой ответ")
         return text

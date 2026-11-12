@@ -47,6 +47,8 @@ def check_object_ownership() -> list[str]:
     errors: set[str] = set()
     for key, summary in summaries.items():
         for write in summary.writes:
+            if write.writer.role == "composition":
+                continue
             for origin in write.value.origins or {None}:
                 if origin and origin.role == "parameter":
                     if key in called:

@@ -121,6 +121,18 @@ def check_banned_names(config: dict) -> list[str]:
     return errors
 
 
+def check_layer_root_modules() -> list[str]:
+    errors: list[str] = []
+    for layer in ("domain", "application", "infrastructure"):
+        for path in sorted((APP_DIR / layer).glob("*.py")):
+            if path.name != "__init__.py":
+                relative = path.relative_to(ROOT).as_posix()
+                errors.append(
+                    f"{relative}: в корне слоя разрешён только __init__.py; перенеси файл в подпапку роли"
+                )
+    return errors
+
+
 def main() -> int:
     config = _config()
     errors = (
@@ -128,6 +140,7 @@ def main() -> int:
         + check_protocols_in_ports()
         + check_dir_size(config)
         + check_banned_names(config)
+        + check_layer_root_modules()
     )
     if errors:
         for error in errors:

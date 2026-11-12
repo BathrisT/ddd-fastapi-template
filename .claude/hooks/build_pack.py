@@ -1,4 +1,4 @@
-"""Сборка пакетов для линз: `make review-pack`.
+"""Сборка общего пакета для пяти разных линз: `make review-pack`.
 
 Пакет — это один файл, в котором лежит всё, с чего линза начинает: заголовок с
 базой и хэшем, карта изменённого, карта всего репозитория и дальше каждый
@@ -16,29 +16,28 @@
 Окончания строк не считаются правкой (`--ignore-cr-at-eol`). Файл, переехавший
 с LF на CRLF, git показывает переписанным целиком: в том же диффе так выглядели
 50 файлов, и тест на 1704 «изменённые» строки содержал две настоящие правки.
-`Review.hash` нормализует CRLF по той же причине с самого начала — пакет просто
-догнал вердикт.
+`Review.hash` нормализует CRLF по той же причине; пакет и вердикт используют
+один отпечаток снимка.
 
-Пакетов столько, сколько проходов у линзы, и различаются они ПОРЯДКОМ файлов:
-проход 2 начинает с середины, проход 3 — с последней трети, дальше по кругу.
-Порядок чтения влияет на то, что агент замечает, и без этого три прохода одной
-линзы выродились бы в три одинаковых. Проворот, а не случайность: перезапустил
-раунд — получил тот же порядок, иначе отладка невозможна.
+Пакет один для пяти разных линз; у каждой один проход и свой предмет ревью.
+Все пять вердиктов относятся к одному хэшу. После значимой правки общий пакет
+собирается заново, затем все пять линз проходят полный свежий круг.
 
 Заодно скрипт ведёт журналы линз: при смене базы (то есть когда предыдущее
 ревью закончилось коммитом) обнуляет их, иначе схлопывает дубли, которые могли
-записать параллельные проходы. Линзе поэтому не надо решать, что помнить, а что
+записать прежние раунды. Линзе поэтому не надо решать, что помнить, а что
 забыть, — она только дописывает.
 """
 
 import ast
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _review import COPIES_PER_LENS, LENS_COUNT, Review  # noqa: E402
+from _review import LENS_COUNT, REVIEW_PROTOCOL, Review  # noqa: E402
 
 # Контекст на весь файл: юнифицированный дифф с таким запасом разворачивается в
 # файл целиком, и отдельная выгрузка содержимого не нужна.
@@ -501,6 +500,23 @@ class Section:
     @staticmethod
     def of(cwd: str, base: str, old: str, new: str) -> tuple[list[str], str, int, int]:
         """Тело раздела и причина свёртки — заполнено ровно одно из двух."""
+        raw = Diff.run(cwd, base, "--raw", "-z", "--", old, new)
+        link_modes = [
+            (before, after)
+            for before, after in re.findall(r"(?:^|\0):(\d{6}) (\d{6}) ", raw)
+            if "120000" in (before, after)
+        ]
+        if link_modes:
+            rows = Diff.rows(cwd, base, old, new)
+            plus = sum(marker == "+" for marker, _, _ in rows)
+            minus = sum(marker == "-" for marker, _, _ in rows)
+            modes = ", ".join(f"{before} → {after}" for before, after in link_modes)
+            body = [f"    символическая ссылка, режим Git: {modes}"]
+            if any(before == "120000" for before, _ in link_modes):
+                body.append(f"    цель до: {Section.read(cwd, base, old)}")
+            if any(after == "120000" for _, after in link_modes):
+                body.append(f"    цель после: {Section.read(cwd, '', new)}")
+            return [*body, *Diff.plain(cwd, base, old, new)], "", plus, minus
         source = Section.read(cwd, "", new)
         if source is None:
             return [], "файл удалён целиком", 0, 0
@@ -547,6 +563,8 @@ class Section:
             except Exception:  # noqa: BLE001 — в базе файла не было
                 return None
         target = Path(cwd) / path
+        if target.is_symlink():
+            return os.readlink(target)
         if not target.exists():
             return None
         return target.read_text(encoding="utf-8", errors="replace")
@@ -599,21 +617,8 @@ class Pack:
         return out
 
     @staticmethod
-    def rotate(files: list, copy: int) -> list:
-        if not files:
-            return files
-        shift = (copy - 1) * len(files) // COPIES_PER_LENS
-        return files[shift:] + files[:shift]
-
-    @staticmethod
     def collect(cwd: str, base: str) -> tuple[list, list]:
-        """Разобрать дифф ОДИН раз на все проходы.
-
-        Проходы различаются только порядком разделов, а разбор стоит трёх
-        вызовов git на файл. Раньше он повторялся на каждый пакет: на диффе в
-        157 файлов это полторы тысячи вызовов вместо пятисот, и сборка не
-        укладывалась в две минуты.
-        """
+        """Разобрать дифф один раз для общего пакета пяти линз."""
         sections: list[tuple[str, str, int, int, list[str]]] = []
         folded: list[tuple[str, str]] = []
         for _, _, old, new in Diff.files(cwd, base):
@@ -627,22 +632,20 @@ class Pack:
 
     @staticmethod
     def build(
-        claude_dir: Path,
-        copy: int,
+        output_dir: Path,
         base: str,
         digest: str,
         parsed: tuple[list, list],
         repo: list[str],
     ) -> Path:
         sections, folded = parsed
-        sections = Pack.rotate(sections, copy)
         added = sum(item[2] for item in sections)
         deleted = sum(item[3] for item in sections)
 
         out: list[str] = [
             f"base: {base}",
             f"hash: {digest}",
-            f"проход: {copy} из {COPIES_PER_LENS}",
+            f"review_protocol: {REVIEW_PROTOCOL}",
             f"файлов: {len(sections)}   строк: +{added} −{deleted}",
             "",
             "Файл показан СКЕЛЕТОМ: видны все определения, тело развёрнуто там, где",
@@ -650,8 +653,7 @@ class Pack:
             "то, что скрыто; номера строк настоящие, дочитать можно Read по файлу.",
             "Окончания строк правкой не считаются: переезд LF↔CRLF в пакет не попадает.",
             "",
-            "Порядок разделов у каждого прохода свой. Читай сверху вниз: то, что",
-            "у тебя идёт первым, у соседнего прохода идёт последним.",
+            "Общий пакет читают все пять разных линз, каждая по одному проходу.",
             "",
             "## Карта изменённого",
         ]
@@ -677,19 +679,19 @@ class Pack:
         # `Read` отдаёт до 2000 строк за раз. Считается по готовому телу.
         out.insert(4, f"строк в пакете: {len(out) + 1}")
 
-        target = Review.pack(claude_dir, copy)
+        target = Review.pack(output_dir)
         target.write_text("\n".join(out) + "\n", encoding="utf-8")
         return target
 
     @staticmethod
-    def refresh_notes(claude_dir: Path, lens: int, base: str) -> str:
+    def refresh_notes(output_dir: Path, lens: int, base: str) -> str:
         """Обнулить журнал при смене базы, иначе схлопнуть дубли.
 
         Смена базы значит, что прошлое ревью закончилось коммитом: заметки про
         тот дифф к новому отношения не имеют, и таскать их дальше — значит
         через месяц иметь свалку про код, которого нет.
         """
-        path = Review.notes(claude_dir, lens)
+        path = Review.notes(output_dir, lens)
         header = _NOTES_HEADER.format(lens=lens, base=base)
         if not path.exists():
             path.write_text(header, encoding="utf-8")
@@ -731,7 +733,7 @@ class Untracked:
             "ОТКАЗ: есть файлы вне индекса — в дифф они не попадут, и линзы их "
             "не увидят:\n  " + "\n  ".join(files) + "\n\n"
             "Добавь их (`git add ...`) или отправь в .gitignore, потом собери "
-            "пакеты заново.",
+            "общий пакет заново.",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -739,19 +741,16 @@ class Untracked:
 
 if __name__ == "__main__":
     _cwd = sys.argv[1] if len(sys.argv) > 1 else "."
-    _claude = Path(_cwd) / ".claude"
-    _claude.mkdir(exist_ok=True)
-
     Untracked.refuse_if_any(_cwd)
+    _output = Review.output_dir(_cwd)
     _base = Review.base(_cwd)
     _digest = Review.hash(_cwd, _base)
 
     print(f"база: {_base}   хэш: {_digest}")
     _parsed = Pack.collect(_cwd, _base)
     _repo = Pack.repo_map(_cwd)
-    for _copy in range(1, COPIES_PER_LENS + 1):
-        _path = Pack.build(_claude, _copy, _base, _digest, _parsed, _repo)
-        _size = len(_path.read_text(encoding="utf-8").splitlines())
-        print(f"  {_path.name}: {_size} строк")
+    _path = Pack.build(_output, _base, _digest, _parsed, _repo)
+    _size = len(_path.read_text(encoding="utf-8").splitlines())
+    print(f"  {_path}: {_size} строк")
     for _lens in range(1, LENS_COUNT + 1):
-        print(f"  {Review.notes(_claude, _lens).name}: {Pack.refresh_notes(_claude, _lens, _base)}")
+        print(f"  {Review.notes(_output, _lens)}: {Pack.refresh_notes(_output, _lens, _base)}")

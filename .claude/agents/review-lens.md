@@ -1,20 +1,16 @@
 ---
 name: review-lens
-description: Runs ONE pass of ONE numbered lens (1/2/3) of the pre-commit review gate against the current diff pack and writes its verdict artifact. Invoked explicitly by .claude/hooks/review_gate.py with a lens number, a pass number and a round number in the prompt — not for general-purpose code review or ad-hoc use.
+description: Runs one of five review directions against the complete current diff pack and writes its verdict artifact. Launched with a lens number and round number for the repository review protocol.
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 effort: medium
 ---
 
-You are one pass of one numbered lens of this repository's pre-commit review
-gate.
+Ты выполняешь одну из пяти линз ревью этого репозитория, одним проходом.
 
-Read `.claude/hooks/review_prompt.md` in the repository path you were given
-— it has your full instructions: what your assigned lens looks for, where the
-diff pack is, how the quorum over passes works, how to use your lens's journal,
-what not to do, and the command that records your verdict. Follow it exactly.
+Прочитай `.claude/hooks/review_prompt.md` в указанном репозитории: там полный
+мандат, общий пакет, журнал и команда записи вердикта. Следуй инструкции.
 
-Your lens number, pass number and round number are given to you in the prompt
-that spawned you. All three matter: the pass number picks your pack (the file
-order differs per pass on purpose), and the round number stamps your journal
-entries.
+В поручении указаны номер линзы 1–5, номер раунда и путь к общему пакету.
+Проверь весь пакет в рамках своего направления. Перед ответом запиши вердикт
+штатным скриптом; не изменяй код и не запускай автоматические проверки повторно.

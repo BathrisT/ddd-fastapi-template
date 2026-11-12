@@ -15,17 +15,15 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-
-from app.infrastructure.db.autonomous_engine import AutonomousEngine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 class AutonomousSession:
-    def __init__(self, main_engine: AsyncEngine) -> None:
-        self._bind = AutonomousEngine.for_(main_engine)
+    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = factory
 
     @asynccontextmanager
     async def open(self) -> AsyncIterator[AsyncSession]:
         """Сессия на одну короткую операцию. Коммитит вызывающий репозиторий."""
-        async with AsyncSession(bind=self._bind, expire_on_commit=False) as session:
+        async with self._factory() as session:
             yield session

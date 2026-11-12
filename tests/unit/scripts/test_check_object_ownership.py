@@ -135,6 +135,34 @@ def test_unknown_source_is_not_silently_allowed(repo: Repo) -> None:
     assert result.mentions("происхождение")
 
 
+@pytest.mark.parametrize("source_root", ["app", "src"])
+def test_composition_can_change_foreign_and_unknown_objects(repo: Repo, source_root: str) -> None:
+    repo.pyproject(f'[tool.code_layout]\nsource_root = "{source_root}"\n')
+    repo.write(
+        f"{source_root}/composition/api.py",
+        "from dataclasses import replace\n"
+        "class Composition:\n"
+        "    def configure(self, app, config):\n"
+        "        app.router.lifespan_context = None\n"
+        "        config['ready'] = True\n"
+        "        return replace(config, ready=True)\n",
+    )
+    assert repo.run("check_object_ownership").code == 0
+
+
+def test_composition_call_does_not_exempt_service_writes(repo: Repo) -> None:
+    service(repo, "class Service:\n    def change(self, obj): obj.name = 'bad'\n")
+    repo.write(
+        "app/composition/build.py",
+        "from app.application.services.service import Service\n"
+        "class Composition:\n"
+        "    def build(self): Service().change({})\n",
+    )
+    result = repo.run("check_object_ownership")
+    assert result.code == 1
+    assert result.mentions("app/application/services/service.py:")
+
+
 def test_constructor_field_does_not_acquire_ownership(repo: Repo) -> None:
     service(
         repo,
